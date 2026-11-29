@@ -26,6 +26,7 @@ from ..services.related import RelatedService
 from ..ml.embedder import ModelNotInstalled, load_embedder
 from ..ml.store import embed_pending_async
 from ..net import audit
+from ..services.discovery import Discovery
 from .backfill import Backfiller
 
 log = logging.getLogger("newtube.jobs")
@@ -67,6 +68,7 @@ class Scheduler:
         self._rss_skip_until = 0.0
         self._last_purge = 0.0
         self.related = RelatedService(conn, extractor, settings) if extractor is not None else None
+        self.discovery = Discovery(conn, extractor) if extractor is not None else None
         self._embedder = None
         self._embed_off = False
         self.backfiller = (Backfiller(conn, extractor, settings.backfill_daily_cap)
@@ -206,6 +208,9 @@ class Scheduler:
         if result in ("idle", "capped", "paused") and self.related is not None:
             if await self.related.expand_step(self.settings.related_daily_cap) == "fetched":
                 result = "related"         # ...and so does this, within its own budget
+        if result in ("idle", "capped", "paused") and self.discovery is not None:
+            if await self.discovery.step(self.settings.discovery_daily_cap) == "fetched":
+                result = "discovery"
         return result
 
     def pause_after(self, result: str) -> float:
@@ -217,7 +222,7 @@ class Scheduler:
         s = self.settings
         return {"polled": 5.0, "embedded": 3.0, "error": 60.0,
                 "fetched": spread(s.backfill_daily_cap), "gone": spread(s.backfill_daily_cap), "retry": spread(s.backfill_daily_cap),
-                "related": spread(s.related_daily_cap), "pictured": spread(s.channel_picture_daily_cap)}.get(result, 300.0)
+                "related": spread(s.related_daily_cap), "discovery": spread(s.discovery_daily_cap), "pictured": spread(s.channel_picture_daily_cap)}.get(result, 300.0)
 
     async def run(self) -> None:
         while True:

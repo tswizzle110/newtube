@@ -29,18 +29,18 @@ def _embedder(settings):
     return _embedders[key]
 
 
-def compute(ctx: Context, limit: int) -> list[dict[str, Any]]:
+def compute(ctx: Context, limit: int, seed: int | None = None) -> list[dict[str, Any]]:
     taste = None
     try:
         taste = scorer(ctx.conn, _embedder(ctx.settings).name, int(time.time()))
     except Exception:  # noqa: BLE001 - a missing model must not take the whole page down: rank without it
         pass
-    return [r.to_dict() for r in recommend(ctx.conn, limit=limit, taste=taste)]
+    return [r.to_dict() for r in recommend(ctx.conn, limit=limit, taste=taste, seed=seed)]
 
 
 @router.get("/recommendations")
-async def recommendations(limit: int = 200, ctx: Context = Depends(get_ctx)) -> list[dict[str, Any]]:
+async def recommendations(limit: int = 200, ctx: Context = Depends(get_ctx), seed: int | None = None) -> list[dict[str, Any]]:
     """The whole list is returned at once (not paged): the ranking depends on what you were just shown, so
     separate pages would reshuffle between requests. It is worked out on a worker thread: on a big library it takes a
     while, and the server must keep answering (a video that is starting) in the meantime."""
-    return await asyncio.to_thread(compute, ctx, min(max(limit, 1), 300))
+    return await asyncio.to_thread(compute, ctx, min(max(limit, 1), 300), seed)

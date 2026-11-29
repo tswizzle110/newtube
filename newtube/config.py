@@ -43,6 +43,8 @@ class Settings:
     # Related-video lists fetched in the background per rolling 24 h, to find videos from channels you do not
     # subscribe to for the recommender (0 = never; opening a video still fetches its own list).
     related_daily_cap: int = 10
+    # Topic searches per rolling 24 h that look for videos about things you have not been watching (0 = never). See services/discovery.py.
+    discovery_daily_cap: int = 8
     # Channel pictures (the round pictures in the sidebar) looked up per rolling 24 h for subscribed channels that have none
     # (0 = never). One ordinary channel lookup each, spread over the day. See jobs/scheduler.py.
     channel_picture_daily_cap: int = 40

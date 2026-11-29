@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api")
 EVENT_TYPES = {
     "play", "pause", "seek", "speed_change", "quality_change", "fullscreen",
     "comments_opened", "comments_scrolled", "chapter_click", "description_expanded",
-    "like", "unlike", "not_interested", "more_like_this", "dont_recommend_channel",
+    "like", "unlike", "not_interested", "more_like_this", "dont_recommend_channel", "dont_recommend_topic",
     "search", "search_click", "feed_refresh",
     "sb_skip", "sb_undo", "sb_manual_skip", "sb_vote", "sb_submit",
     "mark_watched", "queue_add", "queue_remove", "autoplay_next", "autoplay_cancel", "pip",

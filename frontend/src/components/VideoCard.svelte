@@ -38,6 +38,7 @@
     ...(why ? [{ label: showWhy ? 'Hide why this' : 'Why this?', onclick: () => (showWhy = !showWhy) }] : []),
     ...(why && ondismiss ? [{ label: 'Not interested', onclick: () => ondismiss('not_interested') }] : []),
     ...(why && ondismiss && video.channel_id ? [{ label: 'Never this channel', danger: true, onclick: () => ondismiss('dont_recommend_channel') }] : []),
+    ...(why && ondismiss && video.topic ? [{ label: `Not interested in ${video.topic}`, onclick: () => ondismiss('dont_recommend_topic') }] : []),
     ...(onremove ? [{ label: removeLabel, onclick: onremove }] : []),
     ...(onremove && onup ? [{ label: 'Move earlier', onclick: onup }] : []),
     ...(onremove && ondown ? [{ label: 'Move later', onclick: ondown }] : []),

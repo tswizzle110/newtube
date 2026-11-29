@@ -115,7 +115,7 @@ def test_recommendations_and_the_up_next_fallback_run_on_worker_threads(env, mon
     ran = {}
     from newtube.api import recommendations as rec_api
 
-    monkeypatch.setattr(rec_api, "compute", lambda c, limit: ran.setdefault("recommendations", threading.get_ident()) and [])
+    monkeypatch.setattr(rec_api, "compute", lambda c, limit, seed=None: ran.setdefault("recommendations", threading.get_ident()) and [])
     assert client.get("/api/recommendations").status_code == 200
 
     def fake_local(video_id, limit):

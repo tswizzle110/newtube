@@ -380,13 +380,32 @@ subscriptions, Watch later and videos related to what you like. **Subscriptions*
 of your channels, as before. In **Settings → Start page** you choose which one newtube opens on (remembered by
 that browser only); Home is always one click away.
 
-## Continue watching
+## How Home chooses (and how it branches out)
 
-The top of **Home** is **Continue watching**: every video you started in newtube and did not finish (at least 10 seconds in),
-most recently watched first, with a progress bar. Clicking one carries on where you stopped. A video you have started is
-**never** in the Recommended grid below it, so it cannot appear in both places. The ⋯ menu has **Mark as watched** (it
-leaves the row and counts as finished; it stays in History). Removing a video from History forgets where you stopped and so
-removes it from the row too. It is all local: no request to YouTube.
+Home is **one grid**. There is no "Continue watching" shelf: a video you **started** but did not finish is simply a candidate
+like any other, ranked higher the further you got (50% through beats 10%) and fading over a few weeks; one past 90% counts as
+finished. Its ⋯ menu has **Mark as watched** (it counts as finished and stays in History).
+
+The first five cards are **new uploads (last 4 days) from the channels you watch most**. After that every position goes to the best
+score, except that two kinds get a guaranteed share of the page so it cannot fill up with more of the same:
+
+* **Beyond your subscriptions (about 20%)**: videos related to what you watch, and videos close to your taste.
+* **Exploring (about 25%)**: videos found by **searching YouTube for a topic you have not been watching**. See below.
+
+A page never has more than a couple of cards from one channel, nor several from one exploring topic. **Refresh** reshuffles
+what is close in score.
+
+### Branching out (Discovery)
+
+A few times a day (the setting **Topic searches per day**, 8 by default, 0 turns it off; one search about every three hours) newtube
+makes **one YouTube search for a topic**. Which topic is a learning choice: it is either a tag that videos you watched carry
+(one step out from what you like) or a broad subject from a built-in list of about 130 (woodworking, astronomy, jazz, chess,
+architecture...). Topics whose cards you open and watch come back more often, ones you keep scrolling past fade, and untried
+ones still get their turn. A topic is searched again no sooner than two weeks later. The search text is just the topic word;
+nothing about you is sent. Only popular, proper-length videos (at least 4 minutes and 2,000 views) are kept.
+
+Exploring cards say **Exploring: topic** under the title. Their ⋯ menu has **Not interested in this topic**, which blocks it for good
+(and removes its cards at once), besides the usual **Not interested** and **Never this channel**.
 
 ## Queue and autoplay
 
@@ -447,7 +466,7 @@ transparent terms, and **Why this?** under a card shows every term with its poin
 | Shown *N* times without a click | A penalty for videos you keep scrolling past (last 14 days). |
 | *N* higher videos from *channel* already shown | Stops one prolific channel filling the page. |
 
-Never shown: videos you finished or watched before (one you stopped partway is in Continue watching instead), videos you marked
+Never shown: videos you finished or watched before (one you stopped partway can come back, see above), videos you marked
 **Not interested**, and channels you marked **Never this channel**. Both buttons are on every For-you card and
 are remembered (locally). **Refresh** re-ranks using what you have done since.
 

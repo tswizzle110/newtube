@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import sqlite3
 import time
 from collections import defaultdict
@@ -70,6 +71,8 @@ class Weights:
     new_channels: int = 12                   # "the channels you watch most" = this many, by interest
     new_min_affinity: float = 0.25           # ...and only ones you really do watch (0..1, the top channel is 1)
     new_per_channel: int = 2
+    resume: float = 2.0                      # a video you started and did not finish, by how far you got (see _in_progress)
+    resume_half_life_days: float = 14.0
     fatigue_days: int = 14
     fatigue_full_at: int = 5                 # this many unclicked impressions = the full penalty
 
@@ -94,6 +97,7 @@ class Recommendation:
     reasons: list[Reason] = field(default_factory=list)
     explore: bool = False             # from a channel you do not subscribe to (and not saved): see Weights.explore_share
     affinity: float = 0.0             # how much you watch this video's channel (0..1)
+    kind: str = "core"                # which slot kind it competes in: core, fresh, near or explore (see PATTERN)
 
     def to_dict(self) -> dict[str, Any]:
         return {**self.video, "why": {"score": round(self.score, 2),
@@ -163,6 +167,7 @@ def _blocked(conn: sqlite3.Connection) -> tuple[set[str], set[str]]:
 _SELECT = """
 SELECT v.id, v.title, v.channel_id, COALESCE(c.title, '') AS channel_title, v.published_at, v.duration,
        v.view_count, v.category AS category, p.position AS resume_position, p.completed AS completed,
+       p.duration AS progress_duration, p.updated_at AS progress_at, d.topic AS topic,
        (s.channel_id IS NOT NULL) AS subscribed,
        EXISTS (SELECT 1 FROM playlist_items i JOIN playlists pl ON pl.id = i.playlist_id
                WHERE i.video_id = v.id AND pl.kind = 'watch_later') AS saved,
@@ -171,6 +176,7 @@ FROM videos v
 LEFT JOIN channels c ON c.id = v.channel_id
 LEFT JOIN subscriptions s ON s.channel_id = v.channel_id
 LEFT JOIN video_progress p ON p.video_id = v.id
+LEFT JOIN discovered d ON d.video_id = v.id
 WHERE v.title <> ''
 """
 
@@ -235,32 +241,70 @@ def _age_text(seconds: float) -> str:
 
 # ---------------------------------------------------------------------------- ranking
 
+# One page is not just one sorted list, or whatever scores best (usually more of what you are watching right now) would
+# fill it. Every candidate belongs to a KIND: core (your interests, what you started, subscriptions), fresh (new uploads
+# of your subscriptions), near (beyond your subscriptions: related to what you watch, close to your taste) and explore
+# (found by searching for a subject you have not been watching). Positions go to the best score overall, except that
+# explore and near each get a guaranteed share, spread down the page, whenever they have anything to show.
+SHARES = {"explore": 0.25, "near": 0.2}
+
+
+def _in_progress(r: sqlite3.Row) -> float | None:
+    """How far through (0..1) when you started it and have not finished: it belongs in the feed. None otherwise."""
+    pos = r["resume_position"] or 0
+    if r["completed"] or pos < 10:
+        return None
+    dur = r["duration"] or r["progress_duration"]
+    frac = min(1.0, pos / dur) if dur else 0.3
+    return frac if frac < 0.9 else None
+
+
 def recommend(conn: sqlite3.Connection, *, limit: int = 60, now: int | None = None,
-              weights: Weights = Weights(), taste=None) -> list[Recommendation]:
-    """``taste``: optional ``ids -> {video_id: cosine similarity to what you watch}`` (see ml/taste.py)."""
+              weights: Weights = Weights(), taste=None, seed: int | None = None) -> list[Recommendation]:
+    """``taste``: optional ``ids -> {video_id: cosine similarity to what you watch}`` (see ml/taste.py).
+    ``seed``: when given, what is close in score is shuffled a little (Refresh passes a new one)."""
+    from ..services.discovery import blocked_topics, topic_stats       # (local: discovery needs nothing from here)
+
     now = now if now is not None else int(time.time())
     w = weights
+    rng = random.Random(seed) if seed is not None else None
     interest = channel_interest(conn, now, w.affinity_half_life_days)
     unclicked = _fatigue(conn, now, w.fatigue_days)
     hidden_videos, hidden_channels = _blocked(conn)
+    hidden_topics = blocked_topics(conn)
+    topic_rates = {t: (c + 1) / (n + 4) for t, (n, c) in topic_stats(conn, now).items()}
 
     rows = conn.execute(_CANDIDATES, (now - w.window_days * DAY,)).fetchall()
-    support = related_support(conn, now, w)
     have = {r["id"] for r in rows}
-    rows += _rows_by_id(conn, [vid for vid in support if vid not in have])    # videos near ones you like, from anywhere
-    have |= {r["id"] for r in rows}
+
+    def add(ids: list[str]) -> None:
+        nonlocal rows
+        new = [i for i in dict.fromkeys(ids) if i not in have]
+        rows += _rows_by_id(conn, new)
+        have.update(new)
+
+    add([r[0] for r in conn.execute(                       # what you started and have not finished, however old
+        "SELECT video_id FROM video_progress WHERE completed = 0 AND position >= 10 ORDER BY updated_at DESC LIMIT 100")])
+    add([r[0] for r in conn.execute(                       # found by topic searches in the last two months
+        "SELECT video_id FROM discovered WHERE found_at > ? ORDER BY found_at DESC LIMIT 400", (now - 60 * DAY,))])
+    support = related_support(conn, now, w)
+    add(list(support))                                      # videos near ones you like, from anywhere
     rows += [r for r in _watched_channel_rows(conn, interest, now - w.watched_channel_days * DAY, w.watched_channels)
-             if r["id"] not in have]                                           # other videos from channels you watch
+             if r["id"] not in have]                        # other videos from channels you watch
     have |= {r["id"] for r in rows}
     nearest = getattr(taste, "nearest", None)
-    if nearest:                                                                # videos about what you watch, from anywhere
-        rows += _rows_by_id(conn, [vid for vid in nearest(w.taste_candidates) if vid not in have])
+    if nearest:                                             # videos about what you watch, from anywhere
+        add(list(nearest(w.taste_candidates)))
     similar = taste([r["id"] for r in rows]) if taste and rows else {}
+
     scored: list[Recommendation] = []
     for r in rows:
         if r["id"] in hidden_videos or r["channel_id"] in hidden_channels or r["completed"]:
             continue
-        if r["watched_before"]:                          # (a video you STARTED waits in Continue watching, not in this list)
+        if r["topic"] in hidden_topics and not r["subscribed"] and not r["saved"]:
+            continue
+        progress = _in_progress(r)
+        if r["watched_before"] and progress is None:       # watched already (one you STARTED stays, by how far you got)
             continue
         reasons: list[Reason] = []
 
@@ -269,36 +313,95 @@ def recommend(conn: sqlite3.Connection, *, limit: int = 60, now: int | None = No
                 reasons.append(Reason(label, weight * feature))
 
         affinity = interest.get(r["channel_id"], 0.0)
-        term(w.channel_affinity, affinity,
-             f"You watch {r['channel_title']} a lot" if affinity >= 0.5 else f"You have watched {r['channel_title']} before")
-        if r["published_at"]:
-            age = max(0, now - r["published_at"])
-            term(w.freshness, 0.5 ** (age / (w.freshness_half_life_days * DAY)), f"Uploaded {_age_text(age)}")
+        discovered = r["topic"] is not None and not r["subscribed"] and not r["saved"] and r["id"] not in support
+        if discovered:                                      # judged on its own: quality, and how you have taken to its topic
+            views = r["view_count"] or 0
+            term(1.5, min(1.0, math.log10(max(views, 10)) / 7), "Popular on YouTube")
+            term(2.0, topic_rates.get(r["topic"], 0.25), f"Exploring: {r['topic']}")
+            if r["published_at"]:
+                term(0.5, 0.5 ** (max(0, now - r["published_at"]) / (60 * DAY)), "Reasonably recent")
+            if similar.get(r["id"]):
+                term(1.0, min(1.0, max(0.0, (similar[r["id"]] - w.taste_floor) / w.taste_span)), "Close to what you watch")
         else:
-            term(w.freshness, w.unknown_age_freshness, "Upload date not known yet")
-        term(w.subscribed, 1.0 if r["subscribed"] else 0.0, "From a channel you subscribe to")
-        term(w.saved, 1.0 if r["saved"] else 0.0, "In your Watch later")
-        term(w.related, support.get(r["id"], 0.0), "Related to videos you have watched")
-        if r["id"] in similar:
-            term(w.taste_similarity, min(1.0, max(0.0, (similar[r["id"]] - w.taste_floor) / w.taste_span)),
-                 "Similar to videos you have watched")
+            term(w.channel_affinity, affinity,
+                 f"You watch {r['channel_title']} a lot" if affinity >= 0.5 else f"You have watched {r['channel_title']} before")
+            if r["published_at"]:
+                age = max(0, now - r["published_at"])
+                term(w.freshness, 0.5 ** (age / (w.freshness_half_life_days * DAY)), f"Uploaded {_age_text(age)}")
+            else:
+                term(w.freshness, w.unknown_age_freshness, "Upload date not known yet")
+            term(w.subscribed, 1.0 if r["subscribed"] else 0.0, "From a channel you subscribe to")
+            term(w.saved, 1.0 if r["saved"] else 0.0, "In your Watch later")
+            term(w.related, support.get(r["id"], 0.0), "Related to videos you have watched")
+            if r["id"] in similar:
+                term(w.taste_similarity, min(1.0, max(0.0, (similar[r["id"]] - w.taste_floor) / w.taste_span)),
+                     "Similar to videos you have watched")
+        if progress is not None:                            # the further you got, the stronger; it fades over a few weeks
+            since = max(0, now - (r["progress_at"] or now))
+            term(w.resume, progress * 0.5 ** (since / (w.resume_half_life_days * DAY)), f"You are {round(progress * 100)}% through this")
         n = unclicked.get(r["id"], 0)
-        if n:
+        if n and progress is None:
             reasons.append(Reason(f"Shown {n} time{'s' if n != 1 else ''} without a click",
                                   w.shown_unclicked * min(1.0, n / w.fatigue_full_at)))
         video = {k: r[k] for k in ("id", "title", "channel_id", "channel_title", "published_at", "duration", "view_count",
                                    "resume_position", "category")}
         video["completed"] = False
         video["seen"] = bool(r["watched_before"])
-        scored.append(Recommendation(video, sum(x.points for x in reasons), reasons,
-                                     explore=not r["subscribed"] and not r["saved"], affinity=affinity))
+        if discovered:
+            video["topic"] = r["topic"]
+        rec = Recommendation(video, sum(x.points for x in reasons), reasons,
+                             explore=not r["subscribed"] and not r["saved"], affinity=affinity)
+        if discovered:
+            rec.kind = "explore"
+        elif progress is not None or r["saved"] or affinity >= 0.25:
+            rec.kind = "core"
+        elif r["subscribed"]:
+            rec.kind = "fresh" if r["published_at"] and now - r["published_at"] <= 7 * DAY else "core"
+        else:
+            rec.kind = "near"
+        scored.append(rec)
 
-    # Best first; ties broken by newer then id so the order is stable between requests.
-    scored.sort(key=lambda x: (-x.score, -(x.video["published_at"] or 0), x.video["id"]))
+    if rng:                                                 # Refresh: shuffle what is close in score
+        for x in scored:
+            x.score += rng.uniform(0, 0.35)
     lead = _new_from_favourites(scored, interest, now, w)
     taken = {id(x) for x in lead}
-    rest = _diversify([x for x in scored if id(x) not in taken], w.repeat_factor, max(0, limit - len(lead)), w.explore_share)
+    rest = _compose([x for x in scored if id(x) not in taken], w.repeat_factor, max(0, limit - len(lead)))
     return lead + rest
+
+
+def _compose(ranked: list[Recommendation], factor: float, limit: int) -> list[Recommendation]:
+    """Fill the page one position at a time (see SHARES). The pick within a kind is the best remaining, discounted for
+    each video of the same channel (and, when exploring, the same topic) already on the page."""
+    pool = sorted(ranked, key=lambda x: (-x.score, -(x.video["published_at"] or 0), x.video["id"]))
+    out: list[Recommendation] = []
+    chan: dict[str | None, int] = defaultdict(int)
+    topic: dict[str | None, int] = defaultdict(int)
+    taken: dict[str, int] = defaultdict(int)
+
+    def adjusted(rec: Recommendation) -> float:
+        if rec.score <= 0:
+            return rec.score
+        value = rec.score * factor ** chan[rec.video["channel_id"]]
+        return value * 0.5 ** topic[rec.video.get("topic")] if rec.kind == "explore" else value
+
+    while pool and len(out) < limit:
+        n = len(out) + 1
+        owed = [k for k, share in SHARES.items() if taken[k] < int(share * n + 0.5) and any(x.kind == k for x in pool)]
+        eligible = [j for j in range(len(pool)) if not owed or pool[j].kind == owed[0]]
+        i = max(eligible, key=lambda j: (adjusted(pool[j]), -j))
+        best = pool.pop(i)
+        k = chan[best.video["channel_id"]]
+        if k and best.score > 0:
+            lost = best.score - adjusted(best)
+            best.reasons.append(Reason(f"{k} higher video{'s' if k > 1 else ''} from {best.video['channel_title']} already shown", -lost))
+            best.score = adjusted(best)
+        chan[best.video["channel_id"]] += 1
+        taken[best.kind] += 1
+        if best.video.get("topic"):
+            topic[best.video["topic"]] += 1
+        out.append(best)
+    return out
 
 
 def _new_from_favourites(scored: list[Recommendation], interest: dict[str, float], now: int, w: Weights) -> list[Recommendation]:
@@ -320,31 +423,4 @@ def _new_from_favourites(scored: list[Recommendation], interest: dict[str, float
         per[x.video["channel_id"]] += 1
         x.reasons.insert(0, Reason(f"New from {x.video['channel_title']}, one of your most-watched channels", 0.0))
         out.append(x)
-    return out
-
-
-def _diversify(ranked: list[Recommendation], factor: float, limit: int, explore_share: float = 0.0) -> list[Recommendation]:
-    """Greedy: repeatedly take the best remaining video, discounting channels already picked. While fewer than
-    ``explore_share`` of the page is from channels you do not subscribe to, the next pick is the best of those (as long
-    as any are left), so a page of subscriptions' uploads cannot crowd everything else out."""
-    out: list[Recommendation] = []
-    taken: dict[str | None, int] = defaultdict(int)
-    pool = list(ranked)
-    explored = 0
-    while pool and len(out) < limit:
-        def adjusted(rec: Recommendation) -> float:
-            return rec.score * factor ** taken[rec.video["channel_id"]] if rec.score > 0 else rec.score
-        want_explore = explored < math.ceil(explore_share * (len(out) + 1)) and any(r.explore for r in pool)
-        candidates = [j for j in range(len(pool)) if pool[j].explore] if want_explore else list(range(len(pool)))
-        i = max(candidates, key=lambda j: (adjusted(pool[j]), -j))      # ties keep the earlier (better-ordered) one
-        best = pool.pop(i)
-        k = taken[best.video["channel_id"]]
-        if k and best.score > 0:
-            lost = best.score - adjusted(best)
-            best.reasons.append(Reason(f"{k} higher video{'s' if k > 1 else ''} from {best.video['channel_title']} already shown",
-                                       -lost))
-            best.score = adjusted(best)
-        taken[best.video["channel_id"]] += 1
-        explored += best.explore
-        out.append(best)
     return out

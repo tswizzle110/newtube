@@ -94,12 +94,26 @@ def test_watched_finished_and_hidden_things_are_never_recommended(conn):
     assert ids(conn) == ["fine00000a1"]
 
 
-def test_something_you_started_is_in_continue_watching_not_in_the_recommendations(conn):
+def test_something_you_started_is_in_the_recommendations_by_how_far_you_got(conn):
     sub(conn, A)
-    video(conn, "started0000a", A, age_days=2); video(conn, "other00000a1", A, age_days=2)
-    conn.execute("INSERT INTO watch_sessions(id,video_id,started_at,max_position,duration) VALUES ('s','started0000a',?,50,200)", (NOW - 3600,))
-    conn.execute("INSERT INTO video_progress(video_id,position,duration,completed,updated_at) VALUES ('started0000a',50,200,0,1)")
-    assert ids(conn) == ["other00000a1"]                               # (it waits at the top of Home instead)
+    video(conn, "started0000a", A, age_days=10); video(conn, "other00000a1", A, age_days=10)       # (older than the "new" lead)
+    video(conn, "barely000000", A, age_days=10)
+    for vid, pos in (("started0000a", 150), ("barely000000", 20)):
+        conn.execute("INSERT INTO watch_sessions(id,video_id,started_at,max_position,duration) VALUES (?,?,?,?,200)", (vid, vid, NOW - 3600, pos))
+        conn.execute("INSERT INTO video_progress(video_id,position,duration,completed,updated_at) VALUES (?,?,200,0,?)", (vid, pos, NOW - 3600))
+    out = recommend(conn, now=NOW)
+    assert [x.video["id"] for x in out][0] == "started0000a"                  # 75% through: first
+    assert any("75% through" in r.label for r in out[0].reasons)
+    order = [x.video["id"] for x in out]
+    assert order.index("started0000a") < order.index("barely000000")          # the further along, the higher
+
+
+def test_a_video_you_nearly_finished_is_not_recommended(conn):
+    sub(conn, A)
+    video(conn, "almost000000", A, age_days=2); video(conn, "other00000a1", A, age_days=3)
+    conn.execute("INSERT INTO watch_sessions(id,video_id,started_at,max_position,duration) VALUES ('s','almost000000',?,195,200)", (NOW - 3600,))
+    conn.execute("INSERT INTO video_progress(video_id,position,duration,completed,updated_at) VALUES ('almost000000',195,200,0,?)", (NOW - 3600,))
+    assert ids(conn) == ["other00000a1"]
 
 
 # ---- signals ----------------------------------------------------------------------------------------
@@ -237,20 +251,8 @@ def test_the_page_gives_other_channels_a_share_even_when_subscriptions_score_hig
     event(conn, "import_watch", "seen00000c1")
     video(conn, "gammanew000", C, age_days=40)
     video(conn, "gammanew001", C, age_days=41)
-    w = Weights(repeat_factor=1.0)
-    order = [x.video["id"] for x in recommend(conn, now=NOW, weights=w, limit=6)]
-    assert order.count("gammanew000") + order.count("gammanew001") >= 2          # 40% of 6 rounds up to 3, only 2 exist
-    none = [x.video["id"] for x in recommend(conn, now=NOW, weights=Weights(repeat_factor=1.0, explore_share=0.0), limit=6)]
-    assert not ({"gammanew000", "gammanew001"} & set(none))                      # without the share they are crowded out
-
-
-def test_a_half_watched_video_never_comes_back_into_the_grid_however_fresh_it_is(conn):
-    sub(conn, A)
-    video(conn, "fresh000000a", A, age_days=0.5); video(conn, "stopped0000a", A, age_days=0.1)
-    conn.execute("INSERT INTO video_progress(video_id,position,duration,completed,updated_at) VALUES ('stopped0000a',100,1000,0,1)")
-    conn.execute("INSERT INTO watch_sessions(id,video_id,started_at,intervals,max_position,duration) VALUES ('s','stopped0000a',?,'[[0,100]]',100,1000)",
-                 (NOW - DAY,))
-    assert ids(conn) == ["fresh000000a"]
+    order = [x.video["id"] for x in recommend(conn, now=NOW, weights=Weights(repeat_factor=1.0), limit=6)]
+    assert order.count("gammanew000") + order.count("gammanew001") >= 1          # 'near' has a guaranteed share of the page
 
 
 def test_the_default_weights_lean_less_on_subscriptions_and_more_on_related_and_taste():

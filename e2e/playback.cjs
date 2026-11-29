@@ -764,19 +764,18 @@ const state = (p) => V(p, () => { const v = document.querySelector('video'); ret
   check('Home is one grid of recommendations, new subscription uploads ranked in, with no shelf and no tab bar',
     ranked.includes('Recommended 1') && ranked.includes('Recommended 2') && ranked.includes('Related two') &&
     (await p.locator('.shelf, nav.tabs').count()) === 0 && (await p.locator('h1:has-text("Home")').count()) === 1, JSON.stringify(ranked));
-  // Continue watching: a video you started sits at the top and is NOT in the recommended grid below
+  // A halfCard-watched video is in the grid (no Continue watching shelf), and "Mark as watched" takes it out
   await ctx.request.post(BASE + '/api/events', { data: { watch: [{ session_id: 'e2e-continue-1', video_id: 'e2eMUXED001', source: 'direct', position: 12, duration: 24, intervals: [[0, 12]] }] } });
-  await p.reload(); await p.waitForSelector('section[aria-label="Continue watching"] .card');
-  const resumeTitles = await p.locator('section[aria-label="Continue watching"] .card a.title').evaluateAll((as) => as.map((a) => a.href));
-  const gridHrefs = await p.locator('.grid:not(section .grid) .card a.title').evaluateAll((as) => as.map((a) => a.href));
-  check('Continue watching shows what you started, at the top of Home', resumeTitles.some((h) => h.includes('e2eMUXED001')) && (await p.locator('h2:has-text("Continue watching")').count()) === 1, JSON.stringify(resumeTitles));
-  check('...and a half-watched video is never in the recommended grid', !gridHrefs.some((h) => h.includes('e2eMUXED001')), JSON.stringify(gridHrefs));
-  await p.locator('section[aria-label="Continue watching"] .card').first().locator('.dots').click();
+  await p.reload(); await p.waitForSelector('.grid .card');
+  const hrefs = await p.locator('.grid .card a.title').evaluateAll((as) => as.map((a) => a.href));
+  check('there is no Continue watching shelf; a halfCard-watched video is in the one grid', (await p.locator('h2:has-text("Continue watching"), section[aria-label="Continue watching"]').count()) === 0 && hrefs.some((h) => h.includes('e2eMUXED001')), JSON.stringify(hrefs));
+  const halfCard = p.locator('.grid .card', { has: p.locator('a.title[href*="e2eMUXED001"]') });
+  await halfCard.locator('.dots').click();
   await p.click('button[role=menuitem]:has-text("Mark as watched")');
-  await p.waitForFunction(() => !document.querySelector('section[aria-label="Continue watching"] a.title[href*="e2eMUXED001"]'));
-  check('Mark as watched takes it out of Continue watching', true);
+  await p.waitForFunction(() => !document.querySelector('.grid a.title[href*="e2eMUXED001"]'));
+  check('Mark as watched takes it out of Home', true);
   // ---- the queue and autoplay
-  await p.locator('.grid:not(section .grid) .card').first().locator('.dots').click();
+  await p.locator('.grid .card').first().locator('.dots').click();
   await p.click('button[role=menuitem]:has-text("Add to queue")');
   await p.waitForSelector('.toast:has-text("Added to the queue")');
   await p.waitForSelector('aside.side a[href="/queue"]');
@@ -1044,15 +1043,15 @@ const state = (p) => V(p, () => { const v = document.querySelector('video'); ret
 
   // ---- topics on Home, Subscriptions filters, local search, OPML
   await ctx.request.get(BASE + '/__seed_demo');
-  await p.goto(BASE + '/'); await p.waitForSelector('.grid:not(section .grid) .card');
+  await p.goto(BASE + '/'); await p.waitForSelector('.grid .card');
   const topicChips = await p.locator('.topics .chip').allInnerTexts();
   check('Home offers topic chips built from the stored categories', topicChips[0] === 'All' && topicChips.length >= 3, JSON.stringify(topicChips));
-  const allCount = await p.locator('.grid:not(section .grid) .card').count();
+  const allCount = await p.locator('.grid .card').count();
   await p.click(`.topics .chip:has-text("${topicChips[1]}")`);
-  const topicCount = await p.locator('.grid:not(section .grid) .card').count();
+  const topicCount = await p.locator('.grid .card').count();
   check('choosing a topic narrows the grid, and All brings everything back', topicCount > 0 && topicCount < allCount, `${topicCount} of ${allCount}`);
   await p.click('.topics .chip:has-text("All")');
-  check('...All shows the whole grid again', (await p.locator('.grid:not(section .grid) .card').count()) === allCount);
+  check('...All shows the whole grid again', (await p.locator('.grid .card').count()) === allCount);
 
   await p.goto(BASE + '/subscriptions'); await p.waitForSelector('.grid .card');
   check('Subscriptions groups its videos under day headings', (await p.locator('h2.section').count()) >= 2);
