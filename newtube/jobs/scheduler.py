@@ -24,6 +24,7 @@ from ..net.http import OutboundClient
 from ..net.ratelimit import DailyCapReached, Lane
 from ..services.related import RelatedService
 from ..ml.embedder import ModelNotInstalled, load_embedder
+from ..ml import ranker
 from ..ml.store import embed_pending_async
 from ..net import audit
 from ..services.discovery import Discovery
@@ -162,6 +163,15 @@ class Scheduler:
         log.info("picture of %s found", cid)
         return "pictured"
 
+    async def ranker_step(self) -> str:
+        """Retrain the learned ranker when there is enough log and it has been a while. Local only; 'trained' or 'idle'."""
+        now = int(time.time())
+        if not ranker.due(self.conn, now):
+            return "idle"
+        name = getattr(self._embedder, "name", None)
+        out = await asyncio.to_thread(ranker.train, self.conn, name, now)
+        return "trained" if out.get("trained") else "idle"
+
     async def embed_step(self) -> str:
         """Embed a batch of videos for the similarity feature. Local work only; 'embedded' or 'idle'."""
         if self._embed_off:
@@ -203,6 +213,8 @@ class Scheduler:
             result = await self.backfiller.step()
         if result in ("idle", "capped", "paused") and await self.embed_step() == "embedded":
             result = "embedded"            # (the backfill having nothing to do leaves time for this)
+        if result in ("idle", "capped", "paused") and await self.ranker_step() == "trained":
+            result = "embedded"            # (local work: no long rest afterwards)
         if result in ("idle", "capped", "paused") and await self.picture_step() == "pictured":
             result = "pictured"            # (local and cheap, and you can see it: so before the related lists)
         if result in ("idle", "capped", "paused") and self.related is not None:

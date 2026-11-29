@@ -546,6 +546,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "scikit-learn" },
     { name = "uvicorn" },
     { name = "yt-dlp" },
     { name = "yt-dlp-ejs" },
@@ -567,6 +568,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "scikit-learn", specifier = ">=1.5" },
     { name = "sentence-transformers", marker = "extra == 'ml'", specifier = ">=3" },
     { name = "uvicorn", specifier = ">=0.30" },
     { name = "yt-dlp" },

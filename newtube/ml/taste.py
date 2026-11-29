@@ -17,8 +17,9 @@ from .embedder import normalize
 from .store import dot, load_vectors
 
 
-def taste_vector(conn: sqlite3.Connection, model: str, now: int, half_life_days: float = 180.0) -> list[float] | None:
-    """Weighted mean of the embeddings of videos you showed interest in, or None when there is nothing to go on."""
+def taste_parts(conn: sqlite3.Connection, model: str, now: int, half_life_days: float = 180.0):
+    """(unnormalised taste vector, {video: weight}, {video: vector}), or None with nothing to go on. The ranker needs the
+    parts to ask "how close is this video to my taste WITHOUT counting the video itself"."""
     decay = math.log(2) / (half_life_days * DAY)
     weight: dict[str, float] = defaultdict(float)
     for vid, _channel, w, ts in interest_rows(conn, now):
@@ -34,7 +35,13 @@ def taste_vector(conn: sqlite3.Connection, model: str, now: int, half_life_days:
         w = weight[vid]
         for i, x in enumerate(vec):
             total[i] += w * x
-    return normalize(total)
+    return total, weight, vectors
+
+
+def taste_vector(conn: sqlite3.Connection, model: str, now: int, half_life_days: float = 180.0) -> list[float] | None:
+    """Weighted mean of the embeddings of videos you showed interest in, or None when there is nothing to go on."""
+    parts = taste_parts(conn, model, now, half_life_days)
+    return normalize(parts[0]) if parts else None
 
 
 _cache: dict[tuple, tuple[float, list[float] | None]] = {}

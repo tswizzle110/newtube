@@ -43,6 +43,9 @@ def build_parser() -> argparse.ArgumentParser:
     ml = sub.add_parser("ml", help="text embeddings for 'similar to what you watch'")
     ml.add_argument("ml_command", choices=["status", "check", "embed"], nargs="?", default="status",
                     help="status: counts; check: load the model and time it (shows GPU/CPU); embed: embed everything pending now")
+    rk = sub.add_parser("ranker", help="the learned ranker for Home (trained on what you open and watch)")
+    rk.add_argument("ranker_command", choices=["status", "train"], nargs="?", default="status",
+                    help="status: how much log there is and how good the model is; train: retrain now")
     sub.add_parser("migrate", help="apply database migrations")
     return p
 
@@ -64,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
         return _takeout(args)
     if args.command == "ml":
         return _ml(args)
+    if args.command == "ranker":
+        return _ranker(args)
     if args.command == "privacy-check":
         return _privacy_check(args)
     if args.command == "backup":
@@ -75,6 +80,27 @@ def main(argv: list[str] | None = None) -> int:
 
         return migrate_cli()
     return 2
+
+
+def _ranker(args: argparse.Namespace) -> int:
+    from .db.connection import connect, migrate
+    from .ml import ranker
+
+    conn = connect(_effective_settings().db_path)
+    migrate(conn)
+    if args.ranker_command == "train":
+        out = ranker.train(conn)
+        print("trained" if out.get("trained") else f"not trained: {out.get('why')}")
+    st = ranker.status(conn)
+    print(f"impressions logged: {st['impressions']} ({st['clicks']} opened); needs {st['needs_impressions']} and {st['needs_clicks']}")
+    if st["trained"]:
+        auc = "n/a" if st["auc"] is None else f"{st['auc']:.3f}"
+        print(f"model: trained on {st['samples']} impressions, held-out AUC {auc}, {'IN USE' if st['active'] else 'not used (too close to chance)'}")
+        for name, v in st["importance"].items():
+            print(f"  {name:20s} {v:+.4f}")
+    else:
+        print("model: none yet; Home uses the hand-weighted formula")
+    return 0
 
 
 def _ml(args: argparse.Namespace) -> int:

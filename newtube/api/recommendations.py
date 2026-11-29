@@ -38,6 +38,13 @@ def compute(ctx: Context, limit: int, seed: int | None = None) -> list[dict[str,
     return [r.to_dict() for r in recommend(ctx.conn, limit=limit, taste=taste, seed=seed)]
 
 
+@router.get("/ranker")
+async def ranker_status(ctx: Context = Depends(get_ctx)) -> dict[str, Any]:
+    """How the learned ranker is doing (see ml/ranker.py): log size, held-out accuracy, what it relies on."""
+    from ..ml import ranker
+    return ranker.status(ctx.conn)
+
+
 @router.get("/recommendations")
 async def recommendations(limit: int = 200, ctx: Context = Depends(get_ctx), seed: int | None = None) -> list[dict[str, Any]]:
     """The whole list is returned at once (not paged): the ranking depends on what you were just shown, so

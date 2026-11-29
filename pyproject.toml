@@ -9,6 +9,7 @@ dependencies = [
     "httpx>=0.27",
     "yt-dlp",          # keep current: `uv lock --upgrade-package yt-dlp`
     "yt-dlp-ejs",      # YouTube JS-challenge solver scripts (so nothing is fetched at runtime)
+    "scikit-learn>=1.5",   # the learned ranker for Home (newtube/ml/ranker.py)
 ]
 
 [project.optional-dependencies]

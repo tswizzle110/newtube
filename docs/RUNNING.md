@@ -395,6 +395,28 @@ score, except that two kinds get a guaranteed share of the page so it cannot fil
 A page never has more than a couple of cards from one channel, nor several from one exploring topic. **Refresh** reshuffles
 what is close in score.
 
+### The learned ranker (what YouTube's ranking stage does)
+
+YouTube does not add up hand-picked weights: it trains a model on its own record of what it showed people and ranks by the
+predicted **chance you open a video x how much of it you would watch**. newtube does the same, on your own record:
+
+* **The log.** Every card Home shows is logged (`impressions`), with whether you opened it, and how far you then watched.
+* **Two models** (scikit-learn gradient-boosted trees): *will you open it* and *how much of it will you watch*. Features: how
+  much you watch the channel, how close the subject is to your taste, how new it is, its length and popularity, whether you
+  subscribe, how often Home has shown this video or channel without you opening it, the hour, and how far you got if you started it.
+  Each is worked out as it stood *at the moment of the impression*, so the model learns from what was knowable then.
+  The card's position is a feature while training (top cards get opened more) and is set to zero when ranking.
+* **Score** = chance you open it x fraction you would watch. A channel Home has hardly ever shown you gets a bonus that
+  fades as it is shown (exploration, instead of a fixed share only); the guaranteed shares for exploring and beyond-subscription
+  videos shrink to a floor (15% and 10%).
+* **Retraining** happens by itself in the background about once a day once there are about 300 impressions with 30 opened, and
+  is checked on the newest fifth of the log it did not train on. If that check (AUC) is not clearly better than chance, the
+  model is kept but **not used**, and Home keeps the hand-weighted formula above. Until then, and whenever it is off, the
+  formula runs. Cards ranked by the model say "Learned from what you open and watch: 23% chance you open it, about 60% watched".
+
+`newtube ranker` shows how much log there is, the model's held-out accuracy and what it relies on most;
+`newtube ranker train` retrains now. Nothing leaves your computer for any of this.
+
 ### Branching out (Discovery)
 
 A few times a day (the setting **Topic searches per day**, 8 by default, 0 turns it off; one search about every three hours) newtube

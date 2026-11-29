@@ -97,6 +97,9 @@ class Recommendation:
     reasons: list[Reason] = field(default_factory=list)
     explore: bool = False             # from a channel you do not subscribe to (and not saved): see Weights.explore_share
     affinity: float = 0.0             # how much you watch this video's channel (0..1)
+    features: dict | None = field(default=None, repr=False)     # what the learned ranker saw (None when it is not in use)
+    channel_shown: int = 0            # how often Home has shown a video of this channel (the learned ranker explores the unshown)
+    learned: bool = False
     kind: str = "core"                # which slot kind it competes in: core, fresh, near or explore (see PATTERN)
 
     def to_dict(self) -> dict[str, Any]:
@@ -247,6 +250,9 @@ def _age_text(seconds: float) -> str:
 # (found by searching for a subject you have not been watching). Positions go to the best score overall, except that
 # explore and near each get a guaranteed share, spread down the page, whenever they have anything to show.
 SHARES = {"explore": 0.25, "near": 0.2}
+# When the learned ranker is in use it also explores by itself (see EXPLORE_BONUS), so the guaranteed shares shrink to a floor.
+SHARES_LEARNED = {"explore": 0.15, "near": 0.1}
+EXPLORE_BONUS = 0.6               # added to the learned score of a channel Home has never shown you, fading as it is shown
 
 
 def _in_progress(r: sqlite3.Row) -> float | None:
@@ -273,6 +279,10 @@ def recommend(conn: sqlite3.Connection, *, limit: int = 60, now: int | None = No
     hidden_videos, hidden_channels = _blocked(conn)
     hidden_topics = blocked_topics(conn)
     topic_rates = {t: (c + 1) / (n + 4) for t, (n, c) in topic_stats(conn, now).items()}
+    from ..ml import ranker                                      # (local: ranker reads this module's signals when training)
+    learned = ranker.load(conn)
+    if learned:
+        shown_by_channel, shown_before = ranker.channel_counts(conn), _fatigue(conn, now, 120)
 
     rows = conn.execute(_CANDIDATES, (now - w.window_days * DAY,)).fetchall()
     have = {r["id"] for r in rows}
@@ -351,6 +361,13 @@ def recommend(conn: sqlite3.Connection, *, limit: int = 60, now: int | None = No
             video["topic"] = r["topic"]
         rec = Recommendation(video, sum(x.points for x in reasons), reasons,
                              explore=not r["subscribed"] and not r["saved"], affinity=affinity)
+        if learned:
+            ch_shown, ch_clicked = shown_by_channel.get(r["channel_id"], (0, 0))
+            rec.features = ranker.features(r, ts=now, affinity=affinity, related=support.get(r["id"], 0.0),
+                                           taste=similar.get(r["id"]), prior_unclicked=shown_before.get(r["id"], 0),
+                                           channel_shown=ch_shown, channel_clicked=ch_clicked,
+                                           in_progress=progress or 0.0, discovered=discovered)
+            rec.channel_shown = ch_shown
         if discovered:
             rec.kind = "explore"
         elif progress is not None or r["saved"] or affinity >= 0.25:
@@ -361,16 +378,25 @@ def recommend(conn: sqlite3.Connection, *, limit: int = 60, now: int | None = No
             rec.kind = "near"
         scored.append(rec)
 
+    if learned and scored:                                  # the learned ranking replaces the hand-weighted score
+        for x, (p_open, watch) in zip(scored, learned.predict([ranker.vector(x.features) for x in scored])):
+            hand = x.score
+            bonus = EXPLORE_BONUS / math.sqrt(1 + x.channel_shown)
+            x.score = 10.0 * p_open * watch + bonus + 0.05 * hand
+            x.reasons.insert(0, Reason(f"Learned from what you open and watch: {round(p_open * 100)}% chance you open it, "
+                                       f"about {round(watch * 100)}% watched", x.score - hand))
+            x.learned = True
     if rng:                                                 # Refresh: shuffle what is close in score
         for x in scored:
             x.score += rng.uniform(0, 0.35)
     lead = _new_from_favourites(scored, interest, now, w)
     taken = {id(x) for x in lead}
-    rest = _compose([x for x in scored if id(x) not in taken], w.repeat_factor, max(0, limit - len(lead)))
+    rest = _compose([x for x in scored if id(x) not in taken], w.repeat_factor, max(0, limit - len(lead)),
+                    SHARES_LEARNED if learned else SHARES)
     return lead + rest
 
 
-def _compose(ranked: list[Recommendation], factor: float, limit: int) -> list[Recommendation]:
+def _compose(ranked: list[Recommendation], factor: float, limit: int, shares: dict[str, float] | None = None) -> list[Recommendation]:
     """Fill the page one position at a time (see SHARES). The pick within a kind is the best remaining, discounted for
     each video of the same channel (and, when exploring, the same topic) already on the page."""
     pool = sorted(ranked, key=lambda x: (-x.score, -(x.video["published_at"] or 0), x.video["id"]))
@@ -387,7 +413,7 @@ def _compose(ranked: list[Recommendation], factor: float, limit: int) -> list[Re
 
     while pool and len(out) < limit:
         n = len(out) + 1
-        owed = [k for k, share in SHARES.items() if taken[k] < int(share * n + 0.5) and any(x.kind == k for x in pool)]
+        owed = [k for k, share in (shares or SHARES).items() if taken[k] < int(share * n + 0.5) and any(x.kind == k for x in pool)]
         eligible = [j for j in range(len(pool)) if not owed or pool[j].kind == owed[0]]
         i = max(eligible, key=lambda j: (adjusted(pool[j]), -j))
         best = pool.pop(i)
