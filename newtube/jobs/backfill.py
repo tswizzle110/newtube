@@ -51,14 +51,30 @@ WITH ranked AS (
 SELECT id FROM ranked ORDER BY tier, last_ts DESC, id LIMIT ?
 """
 
-# Videos that other lists (related, search) put in the database without a date or channel: they would show up on Home
-# without them, so they go before the imported history (there are only ever a few).
+# Videos that other lists (related, search) put in the database without a date or channel, and that Home is ABOUT TO SHOW
+# (``feed_wanted``: the top of the last ranking). They go before the imported history; any other undated video waits until
+# it is wanted, so searches that find twelve videos cost nothing for the ones that never surface.
 _UNDATED_SQL = """
-SELECT v.id FROM videos v LEFT JOIN backfill_state b ON b.video_id = v.id
+SELECT v.id FROM videos v JOIN feed_wanted w ON w.video_id = v.id LEFT JOIN backfill_state b ON b.video_id = v.id
 WHERE v.detail_fetched_at IS NULL AND v.from_import = 0 AND v.title <> '' AND (v.published_at IS NULL OR v.channel_id IS NULL)
   AND (b.video_id IS NULL OR (b.status = 'retry' AND b.next_try_at <= ?))
-ORDER BY v.first_seen_at DESC LIMIT ?
+ORDER BY w.rank LIMIT ?
 """
+FEED_DAILY = 96                  # channel-feed lookups (light) per rolling 24 hours for filling in dates
+FEED_REVISIT = 3 * DAY           # a channel's feed is read for this purpose no more often than this
+WANTED_KEEP = 80
+
+
+def remember_wanted(conn: sqlite3.Connection, ids: list[str]) -> None:
+    """Record the top of Home (best first) for the lookups above."""
+    conn.execute("BEGIN")
+    try:
+        conn.execute("DELETE FROM feed_wanted")
+        conn.executemany("INSERT OR IGNORE INTO feed_wanted(video_id, rank) VALUES (?,?)", [(v, i) for i, v in enumerate(ids[:WANTED_KEEP])])
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def next_ids(conn: sqlite3.Connection, now: int | None = None, limit: int = 1) -> list[str]:
@@ -90,8 +106,12 @@ def progress(conn: sqlite3.Connection, cap: int, now: int | None = None) -> dict
 
 class Backfiller:
     def __init__(self, conn: sqlite3.Connection, extractor: Extractor, daily_cap: int, *,
-                 clock=time.time) -> None:
+                 clock=time.time, feed_fetch=None) -> None:
+        """``feed_fetch``: async ``channel_id -> [(video_id, published_at, view_count)]``, a channel's feed (a light request:
+        the same one that checks subscriptions). With it, a video's date is read from the feed - which dates the channel's
+        15 newest uploads at once - before a full lookup of the video is considered."""
         self.conn, self.extractor, self.daily_cap, self._clock = conn, extractor, daily_cap, clock
+        self._feed_fetch = feed_fetch
         self._service = VideoService(conn, extractor)
         self._paused_until = 0.0
 
@@ -109,6 +129,8 @@ class Backfiller:
         if not ids:
             return "idle"
         vid = ids[0]
+        if await self._dated_from_feed(vid, now):
+            return "datefed"
         # Log the attempt BEFORE asking: a crash mid-request must still count against the budget.
         log_event(self.conn, "backfill", video_id=vid, ts=now)
         try:
@@ -128,6 +150,30 @@ class Backfiller:
             return self._failed(vid, now, f"{type(e).__name__}: {e}")
         self._service.persist(info)            # not cached: these blobs hold stream URLs nobody will use
         return "fetched"
+
+    async def _dated_from_feed(self, vid: str, now: int) -> bool:
+        """Try to date (and so complete) ``vid`` from its channel's feed, which dates all that channel's recent uploads in
+        one light request. True when that did it, so no full lookup is needed."""
+        row = self.conn.execute("SELECT channel_id, published_at FROM videos WHERE id=?", (vid,)).fetchone()
+        if self._feed_fetch is None or row is None or not row["channel_id"] or row["published_at"]:
+            return False
+        ch = row["channel_id"]
+        if self.conn.execute("SELECT count(*) FROM events WHERE type='date_feed' AND ts > ?", (now - DAY,)).fetchone()[0] >= FEED_DAILY:
+            return False
+        if self.conn.execute("SELECT 1 FROM events WHERE type='date_feed' AND channel_id=? AND ts > ?", (ch, now - FEED_REVISIT)).fetchone():
+            return False                                    # read this channel's feed recently and it did not have this video
+        log_event(self.conn, "date_feed", channel_id=ch, ts=now)       # counted BEFORE asking
+        try:
+            entries = await self._feed_fetch(ch)
+        except DailyCapReached:
+            return False
+        except Exception as e:  # noqa: BLE001 - no feed is fine: the full lookup below is the way
+            log.info("feed of %s for dates: %s", ch, e)
+            return False
+        for video_id, published, views in entries:
+            self.conn.execute("UPDATE videos SET published_at = COALESCE(published_at, ?), view_count = COALESCE(view_count, ?)"
+                              " WHERE id = ? AND from_import = 0", (published, views, video_id))
+        return bool(self.conn.execute("SELECT published_at FROM videos WHERE id=?", (vid,)).fetchone()[0])
 
     def _failed(self, vid: str, now: int, note: str) -> str:
         row = self.conn.execute("SELECT attempts FROM backfill_state WHERE video_id=?", (vid,)).fetchone()

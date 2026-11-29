@@ -54,4 +54,6 @@ def test_undated_videos_are_backfilled_before_imported_history(conn):
     conn.execute("INSERT INTO videos(id,channel_id,title,first_seen_at,from_import) VALUES ('related0001',NULL,'t',5,0)")
     conn.execute("INSERT INTO videos(id,title,first_seen_at,from_import) VALUES ('imported0001','',1,1)")
     conn.execute("INSERT INTO events(ts,type,video_id) VALUES (1,'import_like','imported0001')")
+    assert bf.next_ids(conn, NOW, limit=5) == ["imported0001"]          # not wanted by Home: no lookup spent on it
+    bf.remember_wanted(conn, ["related0001"])
     assert bf.next_ids(conn, NOW, limit=5)[0] == "related0001"

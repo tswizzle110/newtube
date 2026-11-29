@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends
 from ..app import Context
 import time
 
+from ..jobs.backfill import remember_wanted
 from ..ml.embedder import load_embedder
 from ..ml.taste import scorer
 from ..recommend.baseline import recommend
@@ -35,7 +36,9 @@ def compute(ctx: Context, limit: int, seed: int | None = None) -> list[dict[str,
         taste = scorer(ctx.conn, _embedder(ctx.settings).name, int(time.time()))
     except Exception:  # noqa: BLE001 - a missing model must not take the whole page down: rank without it
         pass
-    return [r.to_dict() for r in recommend(ctx.conn, limit=limit, taste=taste, seed=seed)]
+    recs = recommend(ctx.conn, limit=limit, taste=taste, seed=seed)
+    remember_wanted(ctx.conn, [r.video["id"] for r in recs])      # (background lookups of missing dates only bother with these)
+    return [r.to_dict() for r in recs]
 
 
 @router.get("/ranker")

@@ -227,3 +227,51 @@ def test_the_subscriptions_feed_reports_it_too(conn):
         conn.execute("INSERT INTO videos(id,channel_id,title,published_at,first_seen_at) VALUES (?,?,?,?,1)", (vid, CH, vid, ts))
     conn.execute("INSERT INTO events(ts,type,video_id) VALUES (5,'import_watch','seenvideo001')")
     assert [(r["id"], bool(r["seen"])) for r in subs.get_feed(conn)] == [("seenvideo001", True), ("freshvideo01", False)]
+
+
+# ---- dating videos from their channel's feed (one light request dates many) -------------------------------
+
+def undated(conn, vid, channel=CH):
+    conn.execute("INSERT OR IGNORE INTO channels(id,title,created_at) VALUES (?,?,1)", (channel, "Chan"))
+    conn.execute("INSERT INTO videos(id,channel_id,title,first_seen_at,from_import) VALUES (?,?,?,1,0)", (vid, channel, "t " + vid))
+
+
+def test_a_channel_feed_dates_several_wanted_videos_without_a_full_lookup(conn):
+    for v in ("found0000001", "found0000002"):
+        undated(conn, v)
+    bf.remember_wanted(conn, ["found0000001", "found0000002"])
+    asked = []
+
+    async def feed(ch):
+        asked.append(ch)
+        return [("found0000001", 1_700_000_000, 10), ("found0000002", 1_700_100_000, 20), ("other0000001", 5, 1)]
+
+    ex = FakeExtractor()
+    b = bf.Backfiller(conn, ex, 5, clock=lambda: NOW, feed_fetch=feed)
+    assert run(b.step()) == "datefed"
+    assert asked == [CH] and ex.calls == []                                   # no yt-dlp lookup at all
+    assert [r[0] for r in conn.execute("SELECT published_at FROM videos ORDER BY id")] == [1_700_000_000, 1_700_100_000]
+    assert bf.next_ids(conn, NOW) == [] and run(b.step()) == "idle"           # the second video was dated by the same request
+    assert conn.execute("SELECT count(*) FROM events WHERE type='backfill'").fetchone()[0] == 0
+
+
+def test_when_the_feed_does_not_have_the_video_one_full_lookup_is_made_and_the_feed_is_not_asked_again(conn):
+    undated(conn, "old00000001x")
+    bf.remember_wanted(conn, ["old00000001x"])
+    asked = []
+
+    async def feed(ch):
+        asked.append(ch)
+        return []
+
+    ex = FakeExtractor()
+    b = bf.Backfiller(conn, ex, 5, clock=lambda: NOW, feed_fetch=feed)
+    assert run(b.step()) == "fetched" and ex.calls == ["old00000001x"] and asked == [CH]
+    undated(conn, "old00000002x"); bf.remember_wanted(conn, ["old00000002x"])
+    assert run(b.step()) == "fetched" and asked == [CH]                        # same channel, within 3 days: no second feed read
+
+
+def test_undated_videos_nobody_is_about_to_see_cost_nothing(conn):
+    undated(conn, "never0000001")
+    ex = FakeExtractor()
+    assert run(bf.Backfiller(conn, ex, 5, clock=lambda: NOW).step()) == "idle" and ex.calls == []

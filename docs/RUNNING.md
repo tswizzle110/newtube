@@ -178,7 +178,7 @@ obeys the bot gate, so a future change cannot quietly bypass it):
 | Backfill of imported videos | **heavy** | `backfill_daily_cap` a day, spread over the day; counted in the database |
 | Related lists for recommendations | **heavy** | `related_daily_cap` a day, spread over the day; counted in the database |
 | Topic searches (branching out) | **heavy** | `discovery_daily_cap` a day (default 8), spread over the day; counted in the database; the search text is only a topic word |
-| Filling in dates/channels of videos found by related lists and topic searches | **heavy** | shares the `backfill_daily_cap` budget (they go first there) |
+| Dates of videos found by related lists and topic searches | **light** first | only for videos at the top of Home (the last ranking); read from the video's channel feed, one request dating that channel's 15 newest uploads (up to 96 a day, a channel not more than every 3 days); only when the feed does not have the video is one full lookup made, from the `backfill_daily_cap` budget |
 | Seek-bar preview pictures | per video watched | an image sheet from `i.ytimg.com`, fetched when you first hover the seek bar (one to three per video, depending on its length), then kept on this server; the addresses come with the video's own information, so there is no extra lookup |
 | Captions you chose to keep on | per video watched | the same caption download as turning them on by hand, done for you on each video that has them in your language |
 | Channel pictures (sidebar) | background | one channel lookup per subscription that has no picture, within `channel_picture_daily_cap` a day (default 40, spread over the day: about one every 36 minutes; 0 turns it off); each channel is tried once, then not again for 3 days |

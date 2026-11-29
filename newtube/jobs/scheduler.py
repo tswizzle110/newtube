@@ -72,8 +72,15 @@ class Scheduler:
         self.discovery = Discovery(conn, extractor) if extractor is not None else None
         self._embedder = None
         self._embed_off = False
-        self.backfiller = (Backfiller(conn, extractor, settings.backfill_daily_cap)
+        self.backfiller = (Backfiller(conn, extractor, settings.backfill_daily_cap, feed_fetch=self._feed_entries)
                            if extractor is not None else None)
+
+    async def _feed_entries(self, channel_id: str) -> list[tuple[str, int, int | None]]:
+        """A channel's feed as (video id, upload time, views): to date videos that were found without a date."""
+        resp = await self.http.get(feed_url(channel_id), lane=Lane.BACKGROUND)
+        if resp.status_code != 200:
+            raise ExtractionError(f"RSS {channel_id}: HTTP {resp.status_code}")
+        return [(e.video_id, e.published_at, e.view_count) for e in parse_feed(resp.text).entries]
 
     async def _poll_rss(self, cid: str) -> int:
         try:
@@ -232,7 +239,7 @@ class Scheduler:
         def spread(cap: int) -> float:
             return min(43200.0, max(60.0, 86400.0 / cap)) if cap > 0 else 300.0
         s = self.settings
-        return {"polled": 5.0, "embedded": 3.0, "error": 60.0,
+        return {"polled": 5.0, "embedded": 3.0, "datefed": 45.0, "error": 60.0,
                 "fetched": spread(s.backfill_daily_cap), "gone": spread(s.backfill_daily_cap), "retry": spread(s.backfill_daily_cap),
                 "related": spread(s.related_daily_cap), "discovery": spread(s.discovery_daily_cap), "pictured": spread(s.channel_picture_daily_cap)}.get(result, 300.0)
 
