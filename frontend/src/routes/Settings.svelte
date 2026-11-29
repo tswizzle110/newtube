@@ -4,6 +4,7 @@
   import { COLORS } from '../lib/sponsorblock.js'
   import { nav, setStartPage } from '../lib/nav.svelte.js'
   import AppSettings from '../components/AppSettings.svelte'
+  import Tools from '../components/Tools.svelte'
   import { prefs, setAutoplay } from '../lib/prefs.svelte.js'
 
   const ACTIONS = [['auto', 'Skip automatically'], ['button', 'Show skip button'], ['mark', 'Only mark on the bar'], ['ignore', 'Ignore']]
@@ -146,6 +147,7 @@
   {/if}
 
   <AppSettings />
+  <Tools />
 </div>
 
 <style>

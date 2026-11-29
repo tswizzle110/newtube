@@ -659,6 +659,14 @@ const state = (p) => V(p, () => { const v = document.querySelector('video'); ret
   const live = (await (await ctx.request.get(BASE + '/api/settings/app')).json()).fields;
   check('settings: a live setting is applied at once, a restart setting is saved and waits', live.find((f) => f.name === 'backfill_daily_cap').value === 0 &&
     live.find((f) => f.name === 'ip_version').pending_restart === true && live.find((f) => f.name === 'ip_version').value !== '4');
+  await p.waitForSelector('summary:has-text("Learned ranker")');
+  check('settings: "Status and tools" shows the ranker, topic searches, backups and the terminal commands',
+    (await p.locator('details.panel summary').allInnerTexts()).join('|').includes('Terminal commands') && (await p.locator('summary:has-text("Branching out")').count()) === 1);
+  await p.click('summary:has-text("Backups")'); await p.click('button:has-text("Back up now")');
+  await p.waitForSelector('.toast:has-text("Saved a copy")');
+  check('settings: "Back up now" saves a copy and says so', true);
+  await p.click('summary:has-text("Terminal commands")');
+  check('settings: every terminal command is listed to copy', (await p.locator('.cmds li').count()) >= 10 && (await p.locator('.cmds code:has-text("uv run newtube serve")').count()) === 1);
   check('settings: the page says a restart is needed, and how (not started by systemd here)', (await p.locator('.restart').innerText()).includes('systemctl') && (await p.locator('.restart button').count()) === 0 &&
     (await p.locator('label[for="set-ip_version"] .tag.pending').count()) === 1);
   await p.reload(); await p.waitForSelector('#set-backfill_daily_cap');

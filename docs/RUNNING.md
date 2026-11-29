@@ -395,6 +395,21 @@ score, except that two kinds get a guaranteed share of the page so it cannot fil
 A page never has more than a couple of cards from one channel, nor several from one exploring topic. **Refresh** reshuffles
 what is close in score.
 
+### Settings → Status and tools
+
+Everything you would otherwise check or run in a terminal is at the bottom of **Settings**, under **Status and tools**:
+
+* **Learned ranker**: cards logged and opened, when it was trained, its held-out accuracy, whether it is in use, what it
+  relies on, and a **Train now** button.
+* **Branching out**: topic searches used in the last 24 hours, **Search a topic now**, the topics you blocked (with
+  **Allow again**) and a table of recently searched topics with how many cards were shown and opened.
+* **Imported history**: how many videos still wait for their details.
+* **Embeddings**: the model, how many videos are embedded, how many wait, and **Embed 256 now**.
+* **Backups**: where copies go, the newest eight, and **Back up now**.
+* **Outside connections**: every host this server contacted and whether each is on the allowlist.
+* **Versions** (newtube, yt-dlp, scikit-learn, python) and **Terminal commands**: every command in this guide (start, password,
+  self-test, privacy check, Takeout import, updating yt-dlp and newtube, restart, logs...), each click-to-copy.
+
 ### The learned ranker (what YouTube's ranking stage does)
 
 YouTube does not add up hand-picked weights: it trains a model on its own record of what it showed people and ranks by the
