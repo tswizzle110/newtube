@@ -44,7 +44,7 @@ RETRAIN_NEW_IMPRESSIONS = 150
 
 FEATURES = (
     "affinity", "subscribed", "saved", "related", "taste", "has_taste", "age_log", "age_known", "duration_log", "views_log",
-    "prior_unclicked", "channel_shown_log", "channel_ctr", "in_progress", "discovered", "hour", "position_log",
+    "prior_unclicked", "channel_shown_log", "channel_ctr", "in_progress", "discovered", "chosen", "hour", "position_log",
 )
 
 
@@ -53,7 +53,8 @@ def vector(f: dict[str, float]) -> list[float]:
 
 
 def features(row, *, ts: int, affinity: float, related: float, taste: float | None, prior_unclicked: int,
-             channel_shown: int, channel_clicked: int, in_progress: float, discovered: bool, position: int = 0) -> dict[str, float]:
+             channel_shown: int, channel_clicked: int, in_progress: float, discovered: bool, position: int = 0,
+             chosen: bool = False) -> dict[str, float]:
     """One candidate's features. ``row``: id/channel_id/published_at/duration/view_count/subscribed/saved."""
     age_known = 1.0 if row["published_at"] else 0.0
     age_days = max(0.0, (ts - row["published_at"]) / DAY) if row["published_at"] else 0.0
@@ -64,7 +65,7 @@ def features(row, *, ts: int, affinity: float, related: float, taste: float | No
         "duration_log": math.log1p((row["duration"] or 0) / 60), "views_log": math.log10(max(row["view_count"] or 0, 1)),
         "prior_unclicked": min(prior_unclicked, 20), "channel_shown_log": math.log1p(channel_shown),
         "channel_ctr": (channel_clicked + 0.5) / (channel_shown + 5.0), "in_progress": in_progress,
-        "discovered": 1.0 if discovered else 0.0, "hour": time.localtime(ts).tm_hour, "position_log": math.log1p(position),
+        "discovered": 1.0 if discovered else 0.0, "chosen": 1.0 if chosen else 0.0, "hour": time.localtime(ts).tm_hour, "position_log": math.log1p(position),
     }
 
 
@@ -97,7 +98,9 @@ def load(conn: sqlite3.Connection) -> Model | None:
     blob = conn.execute("SELECT blob, meta FROM ranker_model WHERE id = 1").fetchone()
     try:
         click, watch = pickle.loads(blob["blob"])        # noqa: S301 - written by this program, into this database
-        model = Model(click, watch, row["trained_at"], json.loads(blob["meta"]))
+        meta = json.loads(blob["meta"])
+        # (a model trained when the features were different cannot be used: it is retrained, see ``due``)
+        model = Model(click, watch, row["trained_at"], meta) if meta.get("features") == list(FEATURES) else None
     except Exception:  # noqa: BLE001 - an unreadable model (another scikit-learn version) means "no model"
         log.warning("the stored ranker could not be read; using the hand-weighted formula until it is retrained")
         model = None
@@ -126,8 +129,10 @@ def due(conn: sqlite3.Connection, now: int) -> bool:
     n, c = conn.execute("SELECT count(*), COALESCE(sum(clicked), 0) FROM impressions WHERE surface = 'for_you'").fetchone()
     if n < MIN_IMPRESSIONS or c < MIN_CLICKS:
         return False
-    row = conn.execute("SELECT trained_at, samples FROM ranker_model WHERE id = 1").fetchone()
-    return row is None or (now - row["trained_at"] > RETRAIN_AFTER and n - row["samples"] >= RETRAIN_NEW_IMPRESSIONS)
+    row = conn.execute("SELECT trained_at, samples, meta FROM ranker_model WHERE id = 1").fetchone()
+    if row is None or json.loads(row["meta"]).get("features") != list(FEATURES):
+        return True                                    # none yet, or trained on other features (this version added one)
+    return now - row["trained_at"] > RETRAIN_AFTER and n - row["samples"] >= RETRAIN_NEW_IMPRESSIONS
 
 
 # ---------------------------------------------------------------------------- training
@@ -170,6 +175,8 @@ def build_dataset(conn: sqlite3.Connection, embed_model: str | None, now: int):
                 " FROM videos v LEFT JOIN subscriptions s ON s.channel_id = v.channel_id"
                 f" WHERE v.id IN ({','.join('?' * len(chunk))})", chunk):
             meta[r["id"]] = r
+    topic_of = {r[0]: r[1] for r in conn.execute("SELECT video_id, topic FROM discovered")}
+    chosen = {r[0] for r in conn.execute("SELECT topic FROM chosen_topics")}
     support = related_support(conn, now, Weights())
     sims = _taste_sims(conn, embed_model, ids, now)
     by_day = _interest_by_day(conn, now, sorted({r["ts"] // DAY for r in imps}))
@@ -187,7 +194,8 @@ def build_dataset(conn: sqlite3.Connection, embed_model: str | None, now: int):
             f = features(m, ts=r["ts"], affinity=by_day[r["ts"] // DAY].get(ch, 0.0), related=support.get(r["video_id"], 0.0),
                          taste=sims.get(r["video_id"]), prior_unclicked=unclicked[r["video_id"]],
                          channel_shown=ch_shown[ch] if ch else 0, channel_clicked=ch_clicked[ch] if ch else 0,
-                         in_progress=0.0, discovered=bool(m["disc"]), position=r["position"] or 0)
+                         in_progress=0.0, discovered=bool(m["disc"]), position=r["position"] or 0,
+                         chosen=topic_of.get(r["video_id"]) in chosen)
             X.append(vector(f)); y.append(1 if r["clicked"] else 0); times.append(r["ts"])
             watched = None
             if r["clicked"]:

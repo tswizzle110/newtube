@@ -32,3 +32,16 @@ def test_blocked_topics_can_be_allowed_again(env):
     assert client.get("/api/tools").json()["discovery"]["blocked"] == ["chess"]
     assert client.post("/api/tools/topic/unblock", json={"topic": "chess"}).json()["blocked"] == []
     assert client.post("/api/tools/topic/unblock", json={}).status_code == 400
+
+
+def test_topics_api_saves_validates_and_lifts_blocks(env):
+    client, ctx, _ex, _seen = env
+    ctx.conn.execute("INSERT INTO events(ts,type,payload) VALUES (1,'dont_recommend_topic','{\"topic\": \"chess\"}')")
+    d = client.get("/api/topics").json()
+    assert d["chosen"] == [] and "woodworking" in d["suggested"] and d["blocked"] == ["chess"]
+    out = client.put("/api/topics", json={"chosen": ["Chess ", "woodworking", "chess", "Baking  Bread"]}).json()
+    assert out["chosen"] == ["chess", "woodworking", "baking bread"] and out["blocked"] == []      # picking lifts the block
+    assert client.put("/api/topics", json={"chosen": ["<script>"]}).status_code == 400
+    assert client.put("/api/topics", json={"chosen": ["t%d" % i + "x" for i in range(41)]}).status_code == 400
+    assert client.put("/api/topics", json={"chosen": "x"}).status_code == 400
+    assert client.put("/api/topics", json={"chosen": []}).json()["chosen"] == []

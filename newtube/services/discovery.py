@@ -28,6 +28,10 @@ from ..recommend.topics import TOPICS
 log = logging.getLogger("newtube.discovery")
 DAY = 86400
 RESEARCH_AFTER_DAYS = 14          # a topic is searched again no sooner than this
+CHOSEN_RESEARCH_AFTER_DAYS = 3    # ...a topic you picked, sooner (with a different angle each time: see ANGLES)
+CHOSEN_SHARE = 0.5                # about this share of the searches go to topics you picked (when you picked any)
+# What gets added to the topic of a repeat search so it brings up different videos than the last time.
+ANGLES = ("", "explained", "documentary", "for beginners", "history", "new", "tutorial", "deep dive", "review", "amazing", "how it works", "story")
 KEEP_PER_SEARCH = 12
 MIN_SECONDS = 240                 # no clips
 MIN_VIEWS = 2000
@@ -51,6 +55,15 @@ def liked_topics(conn: sqlite3.Connection) -> Counter:
             " WHERE w.duration > 0 AND w.max_position >= 0.25 * w.duration"):
         c[r[0]] += 1
     return c
+
+
+def chosen_topics(conn: sqlite3.Connection) -> list[str]:
+    """The topics you picked in Settings, oldest pick first."""
+    return [r[0] for r in conn.execute("SELECT topic FROM chosen_topics ORDER BY added_at, topic")]
+
+
+def clean_topic(raw: str) -> str:
+    return " ".join(str(raw).lower().split())[:40]
 
 
 def blocked_topics(conn: sqlite3.Connection) -> set[str]:
@@ -81,12 +94,16 @@ def candidate_topics(conn: sqlite3.Connection, now: int) -> list[tuple[str, str]
         except (ValueError, TypeError):
             continue
     near = [t for t, n in tags.most_common(60) if n >= 2]
+    chosen = chosen_topics(conn)
     out: list[tuple[str, str]] = []
-    for topic, kind in [(t, "near") for t in near] + [(t, "far") for t in TOPICS]:
-        if topic in blocked:
+    for topic, kind in [(t, "chosen") for t in chosen] + [(t, "near") for t in near] + [(t, "far") for t in TOPICS]:
+        if topic in blocked and kind != "chosen":
+            continue
+        if kind != "chosen" and topic in chosen:
             continue
         k = known.get(topic)
-        if k and (k["blocked"] or (k["last_search_at"] and now - k["last_search_at"] < RESEARCH_AFTER_DAYS * DAY)):
+        wait = CHOSEN_RESEARCH_AFTER_DAYS if kind == "chosen" else RESEARCH_AFTER_DAYS
+        if k and ((k["blocked"] and kind != "chosen") or (k["last_search_at"] and now - k["last_search_at"] < wait * DAY)):
             continue
         out.append((topic, kind))
     return out
@@ -98,10 +115,13 @@ def pick_topic(conn: sqlite3.Connection, now: int, rng: random.Random | None = N
     if not cands:
         return None
     stats, liked = topic_stats(conn, now), liked_topics(conn)
+    chosen = [c for c in cands if c[1] == "chosen"]
+    if chosen and rng.random() < CHOSEN_SHARE:             # a share of the searches always goes to what you picked
+        cands = chosen
     best, best_draw = None, -1.0
     for topic, kind in cands:
         shown, clicked = stats.get(topic, (0, 0))
-        a = (2.0 if kind == "near" else 1.0) + clicked + 2 * liked[topic]
+        a = {"chosen": 4.0, "near": 2.0}.get(kind, 1.0) + clicked + 2 * liked[topic]
         b = 2.0 + max(0, shown - clicked) * 0.5
         draw = rng.betavariate(a, b)
         if draw > best_draw:
@@ -127,9 +147,12 @@ class Discovery:
         if picked is None:
             return "idle"
         topic, kind = picked
-        log_event(self.conn, "discovery_search", ts=now, payload={"topic": topic})      # counted BEFORE asking
+        row = self.conn.execute("SELECT searches FROM discovery_topics WHERE topic=?", (topic,)).fetchone()
+        angle = ANGLES[(row["searches"] if row else 0) % len(ANGLES)] if kind == "chosen" else ""
+        query = f"{topic} {angle}".strip()
+        log_event(self.conn, "discovery_search", ts=now, payload={"topic": topic, "query": query})      # counted BEFORE asking
         try:
-            found = [i for i in await self.extractor.search(topic, "video", 25, background=True) if isinstance(i, VideoSummary)]
+            found = [i for i in await self.extractor.search(query, "video", 25, background=True) if isinstance(i, VideoSummary)]
         except DailyCapReached:
             return "capped"
         except BotCheck:
@@ -142,8 +165,9 @@ class Discovery:
         return "fetched" if self.store(topic, kind, found, now) else "failed"
 
     def _mark(self, topic: str, kind: str, now: int, found: int) -> None:
-        self.conn.execute("INSERT INTO discovery_topics(topic, kind, last_search_at, found) VALUES (?,?,?,?)"
-                          " ON CONFLICT(topic) DO UPDATE SET last_search_at=excluded.last_search_at, found=excluded.found",
+        self.conn.execute("INSERT INTO discovery_topics(topic, kind, last_search_at, found, searches) VALUES (?,?,?,?,1)"
+                          " ON CONFLICT(topic) DO UPDATE SET last_search_at=excluded.last_search_at, found=excluded.found,"
+                          " kind=excluded.kind, searches=searches+1",
                           (topic, kind, now, found))
 
     def store(self, topic: str, kind: str, found: list[VideoSummary], now: int) -> int:

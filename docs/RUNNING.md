@@ -436,15 +436,26 @@ predicted **chance you open a video x how much of it you would watch**. newtube 
 
 ### Branching out (Discovery)
 
-A few times a day (the setting **Topic searches per day**, 8 by default, 0 turns it off; one search about every three hours) newtube
-makes **one YouTube search for a topic**. Which topic is a learning choice: it is either a tag that videos you watched carry
-(one step out from what you like) or a broad subject from a built-in list of about 130 (woodworking, astronomy, jazz, chess,
-architecture...). Topics whose cards you open and watch come back more often, ones you keep scrolling past fade, and untried
-ones still get their turn. A topic is searched again no sooner than two weeks later. The search text is just the topic word;
+Throughout the day (the setting **Topic searches per day**, 8 by default, 0 turns it off) newtube makes **one YouTube search
+for a topic** and keeps up to 12 good videos from it for Home. The searches run on **their own clock**, evenly spread (8 a day is one
+about every three hours, counted from the last one in the database, so a restart neither skips nor repeats one), and are not held up by
+the other background work. Which topic is a learning choice:
+
+* **Topics you picked** (Settings → **Topics to explore**): about half of the searches go to them. A picked topic is searched
+  again every few days, each time with a different angle added ("explained", "documentary", "for beginners", "history"...), so it
+  keeps bringing up new videos.
+* **Near**: a tag that videos you watched carry (one step out from what you like).
+* **Far**: a broad subject from a built-in list of about 130 (woodworking, astronomy, jazz, chess, architecture...).
+
+Topics whose cards you open and watch come back more often, ones you keep scrolling past fade, and untried ones still get
+their turn. An unpicked topic is searched again no sooner than two weeks later. The search text is just the topic word;
 nothing about you is sent. Only popular, proper-length videos (at least 4 minutes and 2,000 views) are kept.
 
+**Topics you pick tie into Home's ranking**: their videos get a bonus ("A topic you picked"), the exploring share of the page grows
+by 10 points, and the learned ranker has a "you picked this" signal to learn from.
+
 Exploring cards say **Exploring: topic** under the title. Their ⋯ menu has **Not interested in this topic**, which blocks it for good
-(and removes its cards at once), besides the usual **Not interested** and **Never this channel**.
+(and removes its cards at once; picking it again in Settings lifts the block), besides the usual **Not interested** and **Never this channel**.
 
 ## Queue and autoplay
 

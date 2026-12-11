@@ -227,9 +227,6 @@ class Scheduler:
         if result in ("idle", "capped", "paused") and self.related is not None:
             if await self.related.expand_step(self.settings.related_daily_cap) == "fetched":
                 result = "related"         # ...and so does this, within its own budget
-        if result in ("idle", "capped", "paused") and self.discovery is not None:
-            if await self.discovery.step(self.settings.discovery_daily_cap) == "fetched":
-                result = "discovery"
         return result
 
     def pause_after(self, result: str) -> float:
@@ -243,7 +240,42 @@ class Scheduler:
                 "fetched": spread(s.backfill_daily_cap), "gone": spread(s.backfill_daily_cap), "retry": spread(s.backfill_daily_cap),
                 "related": spread(s.related_daily_cap), "discovery": spread(s.discovery_daily_cap), "pictured": spread(s.channel_picture_daily_cap)}.get(result, 300.0)
 
+    def discovery_wait(self, now: float | None = None) -> float:
+        """Seconds until the next topic search is due: the day is divided evenly (8 a day = about every 3 hours, with some
+        randomness), counted from the last search in the event log so a restart neither skips nor repeats one."""
+        now = now if now is not None else time.time()
+        cap = self.settings.discovery_daily_cap
+        if cap <= 0:
+            return 600.0
+        interval = 86400.0 / cap
+        last = self.conn.execute("SELECT max(ts) FROM events WHERE type='discovery_search'").fetchone()[0]
+        elapsed = now - last if last else interval
+        return max(20.0, min(600.0, interval * (0.7 + 0.6 * self._rand()) - elapsed))
+
+    async def discovery_loop(self) -> None:
+        """Topic searches run on their OWN clock, not as the last link of the chain in ``step``: that chain waits behind
+        everything before it (a backfill that fetched one video rests 48 minutes), so searches almost never got a turn."""
+        while True:
+            try:
+                wait = self.discovery_wait()
+                await self._sleep(wait)
+                if wait < 600.0 and self.discovery is not None:
+                    await self.discovery.step(self.settings.discovery_daily_cap)       # (checks its cap itself)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("topic search failed; carrying on")
+                await self._sleep(300.0)
+
     async def run(self) -> None:
+        extra = asyncio.create_task(self.discovery_loop()) if self.discovery is not None else None
+        try:
+            await self._run_chain()
+        finally:
+            if extra:
+                extra.cancel()
+
+    async def _run_chain(self) -> None:
         while True:
             try:
                 result = await self.step()

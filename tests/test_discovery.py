@@ -105,3 +105,57 @@ def test_refresh_with_a_new_seed_reshuffles_close_scores(conn):
     a = [x.video["id"] for x in recommend(conn, now=NOW, seed=1)]
     b = [x.video["id"] for x in recommend(conn, now=NOW, seed=2)]
     assert sorted(a) == sorted(b) and a != b
+
+
+# ---- topics you pick ------------------------------------------------------------------------------------
+
+def test_chosen_topics_are_searched_and_each_repeat_has_a_new_angle(conn):
+    conn.execute("INSERT INTO chosen_topics(topic, added_at) VALUES ('woodworking', 1)")
+    ex = FakeEx([vs(i) for i in range(1, 4)])
+    d = dz.Discovery(conn, ex, rng=random.Random(0))
+    seen = []
+    for k in range(4):
+        # (searched every 3 days at most, so walk the clock forward)
+        run(d.step(50, NOW + k * 4 * dz.DAY))
+        seen.append(ex.queries[-1])
+    chosen_queries = [q for q in seen if q.startswith("woodworking")]
+    assert len(set(chosen_queries)) == len(chosen_queries) and len(chosen_queries) >= 1
+
+
+def test_about_half_the_searches_go_to_chosen_topics(conn):
+    conn.execute("INSERT INTO chosen_topics(topic, added_at) VALUES ('woodworking', 1)")
+    rng = random.Random(11)
+    picks = [dz.pick_topic(conn, NOW, rng) for _ in range(300)]
+    share = sum(1 for p in picks if p[1] == "chosen") / len(picks)
+    assert 0.4 < share < 0.65
+
+
+def test_videos_of_a_chosen_topic_get_a_bonus_and_a_bigger_share_of_the_page(conn):
+    sub(conn, A)
+    for i in range(30):
+        video(conn, f"sub{i:08d}a", A, age_days=0.1 + i * 0.05)
+    _found(conn, 8, topic="astronomy")
+    plain = [x for x in recommend(conn, now=NOW, limit=20) if x.video.get("topic")]
+    conn.execute("INSERT INTO chosen_topics(topic, added_at) VALUES ('astronomy', 1)")
+    picked = recommend(conn, now=NOW, limit=20)
+    ex = [x for x in picked if x.video.get("topic")]
+    assert len(ex) > len(plain)
+    assert any(r.label == "A topic you picked" for r in ex[0].reasons)
+
+
+def test_a_chosen_topic_is_never_blocked_by_an_old_block(conn):
+    conn.execute("INSERT INTO events(ts,type,payload) VALUES (1,'dont_recommend_topic','{\"topic\": \"chess\"}')")
+    conn.execute("INSERT INTO chosen_topics(topic, added_at) VALUES ('chess', 1)")
+    assert ("chess", "chosen") in dz.candidate_topics(conn, NOW)
+
+
+def test_the_search_clock_is_independent_and_follows_the_cap(conn):
+    from newtube.config import Settings
+    from newtube.jobs.scheduler import Scheduler
+    s = Scheduler(Settings(discovery_daily_cap=8), conn, http=None, extractor=FakeEx([]), rand=lambda: 0.5)
+    assert s.discovery_wait(NOW) == 20.0                                  # never searched: due almost at once
+    conn.execute("INSERT INTO events(ts,type) VALUES (?,?)", (NOW - 60, "discovery_search"))
+    assert 590 <= s.discovery_wait(NOW) <= 600                           # 3 hours to go: re-checked every 10 minutes
+    conn.execute("UPDATE events SET ts = ? WHERE type='discovery_search'", (NOW - 4 * 3600,))
+    assert s.discovery_wait(NOW) == 20.0                                  # overdue
+    assert Scheduler(Settings(discovery_daily_cap=0), conn, http=None, extractor=FakeEx([])).discovery_wait(NOW) == 600.0

@@ -176,6 +176,17 @@ const state = (p) => V(p, () => { const v = document.querySelector('video'); ret
   check('settings page lists every category and the contribute opt-in is off by default',
     (await p.locator('.cats tr').count()) === 10 && !(await p.locator('text=Allow submitting segments and voting').locator('input').isChecked()));
   check('settings page shows the privacy warning', (await p.locator('.warn').innerText()).includes("which video you mean"));
+  await p.waitForSelector('h2:has-text("Topics to explore")');
+  await p.fill('input[aria-label="Add a topic"]', '  Sourdough  Baking '); await p.click('form.add button');
+  await p.waitForSelector('.mine .chip:has-text("sourdough baking")');
+  await p.click('summary:has-text("Browse")'); await p.click('.browse .chip:has-text("astronomy")');
+  await p.waitForSelector('.mine .chip:has-text("astronomy")');
+  const picked = (await (await ctx.request.get(BASE + '/api/topics')).json()).chosen;
+  check('settings: you can add your own topic and pick suggestions, and they are saved', picked.includes('sourdough baking') && picked.includes('astronomy'), JSON.stringify(picked));
+  await p.click('.mine .chip:has-text("sourdough baking")');
+  await p.waitForFunction(() => !document.querySelector('.mine')?.innerText.includes('sourdough'));
+  check('settings: clicking a picked topic removes it', !(await (await ctx.request.get(BASE + '/api/topics')).json()).chosen.includes('sourdough baking'));
+  await ctx.request.put(BASE + '/api/topics', { data: { chosen: [] } });
   check('channel overrides are listed and removable', (await p.locator('.over li').count()) === 1);
   await p.click('.over li button'); await p.waitForTimeout(500);
   check('removing an override saves', (await V(p, async () => Object.keys((await (await fetch('/api/settings/sponsorblock')).json()).channels).length)) === 0);

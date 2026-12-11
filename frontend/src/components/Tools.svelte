@@ -72,7 +72,7 @@
         <thead><tr><th>Topic</th><th>Kind</th><th>Found</th><th>Shown</th><th>Opened</th><th>Searched</th></tr></thead>
         <tbody>
           {#each t.discovery.topics as r}
-            <tr><td>{r.topic}</td><td>{r.kind === 'near' ? 'near' : 'far'}</td><td>{r.found}</td><td>{r.shown}</td><td>{r.opened}</td><td>{when(r.searched)}</td></tr>
+            <tr><td>{r.topic}</td><td>{{ near: 'near', chosen: 'picked' }[r.kind] ?? 'far'}</td><td>{r.found}</td><td>{r.shown}</td><td>{r.opened}</td><td>{when(r.searched)}</td></tr>
           {/each}
         </tbody>
       </table>

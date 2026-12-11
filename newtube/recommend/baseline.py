@@ -71,6 +71,7 @@ class Weights:
     new_channels: int = 12                   # "the channels you watch most" = this many, by interest
     new_min_affinity: float = 0.25           # ...and only ones you really do watch (0..1, the top channel is 1)
     new_per_channel: int = 2
+    chosen_topic: float = 1.5                # videos found for a topic you picked in Settings
     resume: float = 2.0                      # a video you started and did not finish, by how far you got (see _in_progress)
     resume_half_life_days: float = 14.0
     fatigue_days: int = 14
@@ -269,7 +270,7 @@ def recommend(conn: sqlite3.Connection, *, limit: int = 60, now: int | None = No
               weights: Weights = Weights(), taste=None, seed: int | None = None) -> list[Recommendation]:
     """``taste``: optional ``ids -> {video_id: cosine similarity to what you watch}`` (see ml/taste.py).
     ``seed``: when given, what is close in score is shuffled a little (Refresh passes a new one)."""
-    from ..services.discovery import blocked_topics, topic_stats       # (local: discovery needs nothing from here)
+    from ..services.discovery import blocked_topics, chosen_topics, topic_stats       # (local: discovery needs nothing from here)
 
     now = now if now is not None else int(time.time())
     w = weights
@@ -277,7 +278,8 @@ def recommend(conn: sqlite3.Connection, *, limit: int = 60, now: int | None = No
     interest = channel_interest(conn, now, w.affinity_half_life_days)
     unclicked = _fatigue(conn, now, w.fatigue_days)
     hidden_videos, hidden_channels = _blocked(conn)
-    hidden_topics = blocked_topics(conn)
+    chosen = set(chosen_topics(conn))
+    hidden_topics = blocked_topics(conn) - chosen
     topic_rates = {t: (c + 1) / (n + 4) for t, (n, c) in topic_stats(conn, now).items()}
     from ..ml import ranker                                      # (local: ranker reads this module's signals when training)
     learned = ranker.load(conn)
@@ -328,6 +330,7 @@ def recommend(conn: sqlite3.Connection, *, limit: int = 60, now: int | None = No
             views = r["view_count"] or 0
             term(1.5, min(1.0, math.log10(max(views, 10)) / 7), "Popular on YouTube")
             term(2.0, topic_rates.get(r["topic"], 0.25), f"Exploring: {r['topic']}")
+            term(w.chosen_topic, 1.0 if r["topic"] in chosen else 0.0, "A topic you picked")
             if r["published_at"]:
                 term(0.5, 0.5 ** (max(0, now - r["published_at"]) / (60 * DAY)), "Reasonably recent")
             if similar.get(r["id"]):
@@ -366,7 +369,8 @@ def recommend(conn: sqlite3.Connection, *, limit: int = 60, now: int | None = No
             rec.features = ranker.features(r, ts=now, affinity=affinity, related=support.get(r["id"], 0.0),
                                            taste=similar.get(r["id"]), prior_unclicked=shown_before.get(r["id"], 0),
                                            channel_shown=ch_shown, channel_clicked=ch_clicked,
-                                           in_progress=progress or 0.0, discovered=discovered)
+                                           in_progress=progress or 0.0, discovered=discovered,
+                                           chosen=bool(discovered and r["topic"] in chosen))
             rec.channel_shown = ch_shown
         if discovered:
             rec.kind = "explore"
@@ -391,8 +395,10 @@ def recommend(conn: sqlite3.Connection, *, limit: int = 60, now: int | None = No
             x.score += rng.uniform(0, 0.35)
     lead = _new_from_favourites(scored, interest, now, w)
     taken = {id(x) for x in lead}
-    rest = _compose([x for x in scored if id(x) not in taken], w.repeat_factor, max(0, limit - len(lead)),
-                    SHARES_LEARNED if learned else SHARES)
+    shares = dict(SHARES_LEARNED if learned else SHARES)
+    if chosen:
+        shares["explore"] += 0.1                           # you asked for topics: they get a bigger part of the page
+    rest = _compose([x for x in scored if id(x) not in taken], w.repeat_factor, max(0, limit - len(lead)), shares)
     return lead + rest
 
 
