@@ -457,6 +457,18 @@ by 10 points, and the learned ranker has a "you picked this" signal to learn fro
 Exploring cards say **Exploring: topic** under the title. Their ⋯ menu has **Not interested in this topic**, which blocks it for good
 (and removes its cards at once; picking it again in Settings lifts the block), besides the usual **Not interested** and **Never this channel**.
 
+## Updating after a change
+
+One command does everything (pull, install, rebuild the web page, restart):
+
+```bash
+bash ~/newtube/deploy/update.sh
+```
+
+It restarts the service if newtube runs as one; otherwise it stops any copy you started by hand and starts the new one in
+that terminal. Then hard-refresh the browser (Ctrl+Shift+R), or close and reopen the app on your phone. The web page is built
+on your computer (it is not stored in git), so Node.js must be installed there.
+
 ## Queue and autoplay
 
 The ⋯ menu on every video card has **Play next**, **Add to queue** and **Save to Watch later**. The queue is kept on the server

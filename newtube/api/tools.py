@@ -35,7 +35,7 @@ COMMANDS = [
     ("Look inside a Google Takeout before importing it (reads only)", "uv run newtube takeout inspect ~/takeout-*.zip"),
     ("Import a Google Takeout (try --dry-run first)", "uv run newtube takeout import ~/takeout-*.zip"),
     ("Update yt-dlp (do this when videos stop loading), then restart newtube", "uv lock --upgrade-package yt-dlp && uv sync"),
-    ("Update newtube itself", "git pull && uv sync && (cd frontend && npm install && npm run build)"),
+    ("Update newtube and restart it (pull, install, rebuild the page, restart): run this after every change", "bash deploy/update.sh"),
     ("Restart newtube when it runs as a service", "systemctl --user restart newtube"),
     ("See newtube's recent log when it runs as a service", "journalctl --user -u newtube -n 80"),
     ("Progress of filling in imported videos' details", "uv run newtube backfill status"),
